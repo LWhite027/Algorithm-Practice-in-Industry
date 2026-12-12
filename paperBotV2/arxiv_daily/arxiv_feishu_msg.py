@@ -1,5 +1,7 @@
 import os
 import json
+import time
+import hashlib
 import requests
 from datetime import datetime
 
@@ -9,9 +11,13 @@ FEISHU_URLS = os.environ.get("FEISHU_URL", "").split(',')
 # 去除空字符串和空格
 FEISHU_URLS = [url.strip() for url in FEISHU_URLS if url.strip()]
 RETURN_PAPERS = int(os.environ.get("RETURN_PAPERS", "20"))
-# 如流群机器人 webhook（群设置 → 机器人 → 添加机器人 → 复制 webhook 地址）及群号
+# 如流推送二选一：应用中心机器人的 AppKey/AppSecret，或群自定义机器人的 webhook；都需要群号
+RULIU_APP_KEY = os.environ.get("RULIU_APP_KEY", "").strip()
+RULIU_APP_SECRET = os.environ.get("RULIU_APP_SECRET", "").strip()
 RULIU_WEBHOOK = os.environ.get("RULIU_WEBHOOK", "").strip()
 RULIU_GROUP_ID = os.environ.get("RULIU_GROUP_ID", "").strip()
+# GitHub Actions 访问不到内网域名 apiin.im.baidu.com，统一走公网域名
+RULIU_API_BASE = "https://api.im.baidu.com"
 RULIU_PAPERS_PER_MSG = int(os.environ.get("RULIU_PAPERS_PER_MSG", "5"))
 
 
@@ -149,16 +155,70 @@ def send_papers_to_feishu(papers, feishu_urls=None):
         raise RuntimeError("飞书推送存在失败:\n" + "\n".join(failures))
 
 
-def send_papers_to_ruliu(papers, webhook=None, group_id=None):
+def ruliu_configured():
+    return bool(RULIU_GROUP_ID and ((RULIU_APP_KEY and RULIU_APP_SECRET) or RULIU_WEBHOOK))
+
+
+def get_ruliu_app_token():
+    """用应用机器人的 AppKey/AppSecret 换取 app_access_token。"""
+    resp = requests.post(
+        f"{RULIU_API_BASE}/api/v1/auth/app_access_token",
+        json={
+            "app_key": RULIU_APP_KEY,
+            "app_secret": hashlib.md5(RULIU_APP_SECRET.encode('utf-8')).hexdigest().lower(),
+        },
+        timeout=10,
+    )
+    data = resp.json()
+    if data.get("code") != "ok":
+        raise RuntimeError(f"获取如流 app_access_token 失败: {resp.text[:300]}")
+    return data["data"]["app_access_token"]
+
+
+def post_ruliu_md(content, group_id, token=None):
+    """发送一条 MD 群消息；有 token 走应用机器人接口，否则走群 webhook。返回 (成功与否, 响应文本)。"""
+    if token:
+        payload = {
+            "message": {
+                "header": {
+                    "toid": int(group_id),
+                    "totype": "GROUP",
+                    "msgtype": "MD",
+                    "clientmsgid": int(time.time() * 1000),
+                    "role": "robot",
+                },
+                "body": [{"type": "MD", "content": content}],
+            }
+        }
+        headers = {
+            "Authorization": f"Bearer-{token}",
+            "Content-Type": "application/json; charset=utf-8",
+            "LOGID": str(int(time.time() * 1000000)),
+        }
+        ret = requests.post(f"{RULIU_API_BASE}/api/v1/robot/msg/groupmsgsend",
+                            headers=headers, json=payload, timeout=30)
+        ok = ret.ok and ret.json().get("code") == "ok"
+    else:
+        webhook = RULIU_WEBHOOK.replace("http://apiin.im.baidu.com", RULIU_API_BASE)
+        webhook = webhook.replace("http://api.im.baidu.com", RULIU_API_BASE)
+        payload = {
+            "message": {
+                "header": {"toid": [int(group_id)]},
+                "body": [{"type": "MD", "content": content}],
+            }
+        }
+        ret = requests.post(webhook, json=payload, timeout=10)
+        ok = ret.ok and ret.json().get("errcode") == 0
+    return ok, ret.text[:500]
+
+
+def send_papers_to_ruliu(papers, group_id=None):
     """按 RULIU_PAPERS_PER_MSG 篇一条，把论文以 MD 消息发到如流群。"""
-    webhook = webhook or RULIU_WEBHOOK
     group_id = group_id or RULIU_GROUP_ID
-    if not webhook or not group_id:
-        print("⚠️ RULIU_WEBHOOK 或 RULIU_GROUP_ID 未设置，跳过如流推送")
+    if not ruliu_configured():
+        print("⚠️ 如流未配置（需要 RULIU_GROUP_ID，以及 RULIU_APP_KEY/RULIU_APP_SECRET 或 RULIU_WEBHOOK），跳过如流推送")
         return
-    # 机器人页面给的是内网域名 apiin.im.baidu.com，GitHub Actions 只能访问公网域名
-    webhook = webhook.replace("://apiin.im.baidu.com", "://api.im.baidu.com")
-    webhook = webhook.replace("http://api.im.baidu.com", "https://api.im.baidu.com")
+    token = get_ruliu_app_token() if RULIU_APP_KEY and RULIU_APP_SECRET else None
 
     date = datetime.now().strftime('%Y-%m-%d')
     chunks = [papers[i:i + RULIU_PAPERS_PER_MSG] for i in range(0, len(papers), RULIU_PAPERS_PER_MSG)]
@@ -176,19 +236,12 @@ def send_papers_to_ruliu(papers, webhook=None, group_id=None):
                 paper.get('summary', ''),
                 "",
             ]
-        payload = {
-            "message": {
-                "header": {"toid": [int(group_id)]},
-                "body": [{"type": "MD", "content": "\n".join(lines).strip()}],
-            }
-        }
         label = f"[{chunk_idx + 1}/{len(chunks)}]"
         try:
-            ret = requests.post(webhook, json=payload, timeout=10)
-            print(f"✉️ 如流推送{label}返回: {ret.status_code} {ret.text[:200]}")
-            data = ret.json() if ret.ok else {}
-            if not ret.ok or data.get("errcode", data.get("code", 0)) not in (0, "ok"):
-                failures.append(f"{label} HTTP {ret.status_code}; body={ret.text[:500]}")
+            ok, body = post_ruliu_md("\n".join(lines).strip(), group_id, token)
+            print(f"✉️ 如流推送{label}返回: {body[:200]}")
+            if not ok:
+                failures.append(f"{label} body={body}")
         except (requests.RequestException, ValueError) as e:
             failures.append(f"{label} 请求失败: {e}")
 
@@ -235,8 +288,8 @@ def main():
     papers_with_score.sort(key=lambda x: x['rerank_relevance_score'], reverse=True)
     selected_papers = papers_with_score[:RETURN_PAPERS]
     
-    if not FEISHU_URLS and not (RULIU_WEBHOOK and RULIU_GROUP_ID):
-        print("⚠️ 飞书 FEISHU_URL 和如流 RULIU_WEBHOOK/RULIU_GROUP_ID 都未设置，无法推送")
+    if not FEISHU_URLS and not ruliu_configured():
+        print("⚠️ 飞书 FEISHU_URL 和如流都未配置，无法推送")
         return
 
     if not selected_papers:
