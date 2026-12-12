@@ -400,6 +400,36 @@ def rough_rank_papers(results, filter_threshold=2, max_workers=10):
     return filtered_papers, analyzed_papers
 
 
+DIRECTIONS = ["GRAB", "CTR/CVR", "Scaling", "语义化", "多模态", "跨域"]
+# 方向分达到该值才在消息里显示
+DIRECTION_SHOW_SCORE = int(os.environ.get("DIRECTION_SHOW_SCORE", "5"))
+
+
+def apply_direction_scores(paper):
+    """最终精排分 = max(原作者口径分, 各方向分)，原口径分另存为 base_rerank_score。"""
+    raw = paper.get('direction_scores')
+    raw = raw if isinstance(raw, dict) else {}
+    scores = {}
+    for name in DIRECTIONS:
+        try:
+            scores[name] = max(0, min(10, int(raw.get(name, 0))))
+        except (TypeError, ValueError):
+            scores[name] = 0
+    try:
+        base = int(paper.get('rerank_relevance_score', 0))
+    except (TypeError, ValueError):
+        base = 0
+    paper['direction_scores'] = scores
+    paper['base_rerank_score'] = base
+    paper['rerank_relevance_score'] = max([base] + list(scores.values()))
+    shown = sorted(
+        ((name, score) for name, score in scores.items() if score >= DIRECTION_SHOW_SCORE),
+        key=lambda item: item[1], reverse=True,
+    )[:3]
+    paper['direction'] = ' · '.join(f"{name} {score}" for name, score in shown) or '其他'
+    return paper
+
+
 def fine_analyze_paper(arxiv_id, paper):
     prompt = FINERANK_PROMPT.format(
         title=paper['title'], summary=paper['ori_summary'])
@@ -408,7 +438,7 @@ def fine_analyze_paper(arxiv_id, paper):
     if analysis:
         # 将分析结果合并到原始论文信息中
         paper.update(analysis)
-        return paper
+        return apply_direction_scores(paper)
     else:
         # 即使分析失败，也打印日志，但返回 None
         print(f"❌ [{arxiv_id}] {paper['title']} - 分析失败")
