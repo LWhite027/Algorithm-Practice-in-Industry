@@ -11,6 +11,11 @@ FEISHU_URLS = os.environ.get("FEISHU_URL", "").split(',')
 # 去除空字符串和空格
 FEISHU_URLS = [url.strip() for url in FEISHU_URLS if url.strip()]
 RETURN_PAPERS = int(os.environ.get("RETURN_PAPERS", "20"))
+# 精排分数 ≥ PUSH_DETAIL_SCORE 的详细展示，PUSH_MIN_SCORE 到其下 1 分的只列标题，更低的不推送
+PUSH_MIN_SCORE = int(os.environ.get("PUSH_MIN_SCORE", "5"))
+PUSH_DETAIL_SCORE = int(os.environ.get("PUSH_DETAIL_SCORE", "7"))
+# GitHub Pages 上每日网页所在目录，例如 https://<user>.github.io/<repo>/arxiv_daily；为空则不附链接
+DAILY_PAGE_BASE_URL = os.environ.get("DAILY_PAGE_BASE_URL", "").strip()
 # 如流推送二选一：应用中心机器人的 AppKey/AppSecret，或群自定义机器人的 webhook；都需要群号
 RULIU_APP_KEY = os.environ.get("RULIU_APP_KEY", "").strip()
 RULIU_APP_SECRET = os.environ.get("RULIU_APP_SECRET", "").strip()
@@ -229,6 +234,50 @@ def post_ruliu_user_md(content, to_user, token):
     return ok, ret.text[:500]
 
 
+def paper_score(paper):
+    score = paper.get('rerank_relevance_score')
+    return score if isinstance(score, int) else 0
+
+
+def build_ruliu_messages(papers, date=None):
+    """必读（≥PUSH_DETAIL_SCORE）详细展示、每 RULIU_PAPERS_PER_MSG 篇一条；可看的只列标题放最后一条。"""
+    date = date or datetime.now().strftime('%Y-%m-%d')
+    detailed = [p for p in papers if paper_score(p) >= PUSH_DETAIL_SCORE]
+    brief = [p for p in papers if paper_score(p) < PUSH_DETAIL_SCORE]
+    header = f"**arXiv 每日论文 · {date}**　必读 {len(detailed)} 篇 · 可看 {len(brief)} 篇"
+
+    messages = []
+    for start in range(0, len(detailed), RULIU_PAPERS_PER_MSG):
+        lines = [header, ""] if start == 0 else []
+        for idx, paper in enumerate(detailed[start:start + RULIU_PAPERS_PER_MSG], start + 1):
+            arxiv_id = paper.get('arxiv_id', '').split('v')[0]
+            lines += [
+                f"**{idx}. {paper.get('translation') or paper['title']}**",
+                f"【{paper.get('direction') or '其他'}】{paper_score(paper)}分 · [{paper['title']}]({paper['url']}) · arXiv:{arxiv_id}",
+                paper.get('summary', ''),
+            ]
+            takeaway = paper.get('takeaway', '')
+            if takeaway and takeaway != '无直接借鉴':
+                lines.append(f"💡 {takeaway}")
+            lines.append("")
+        messages.append("\n".join(lines).strip())
+
+    tail = [] if messages else [header, ""]
+    if brief:
+        tail.append(f"**可看（{PUSH_MIN_SCORE}–{PUSH_DETAIL_SCORE - 1} 分）**")
+        for paper in brief:
+            tail.append(
+                f"- 【{paper.get('direction') or '其他'}】{paper_score(paper)}分 "
+                f"[{paper.get('translation') or paper['title']}]({paper['url']})"
+            )
+    if DAILY_PAGE_BASE_URL:
+        page_url = f"{DAILY_PAGE_BASE_URL.rstrip('/')}/arxiv_{date.replace('-', '')}.html"
+        tail += ["", f"当天全部论文：[{page_url}]({page_url})"]
+    if tail and tail != [header, ""]:
+        messages.append("\n".join(tail).strip())
+    return messages
+
+
 def send_papers_to_ruliu(papers, group_id=None):
     """按 RULIU_PAPERS_PER_MSG 篇一条，把论文以 MD 消息发到如流群和/或个人。"""
     group_id = group_id or RULIU_GROUP_ID
@@ -242,25 +291,11 @@ def send_papers_to_ruliu(papers, group_id=None):
     if RULIU_TO_USER and token:
         targets.append((RULIU_TO_USER, lambda content: post_ruliu_user_md(content, RULIU_TO_USER, token)))
 
-    date = datetime.now().strftime('%Y-%m-%d')
-    chunks = [papers[i:i + RULIU_PAPERS_PER_MSG] for i in range(0, len(papers), RULIU_PAPERS_PER_MSG)]
+    messages = build_ruliu_messages(papers)
     failures = []
-    for chunk_idx, chunk in enumerate(chunks):
-        start = chunk_idx * RULIU_PAPERS_PER_MSG
-        lines = [f"**arXiv 每日论文 · {date}**（{start + 1}-{start + len(chunk)}/{len(papers)}）", ""]
-        for offset, paper in enumerate(chunk, start + 1):
-            score = paper.get('rerank_relevance_score')
-            score_text = f"{'⭐' * score} {score}分" if isinstance(score, int) else "N/A"
-            lines += [
-                f"**{offset}. [{paper['title']}]({paper['url']})**",
-                paper.get('translation', ''),
-                score_text,
-                paper.get('summary', ''),
-                "",
-            ]
-        content = "\n".join(lines).strip()
+    for msg_idx, content in enumerate(messages):
         for target_name, post in targets:
-            label = f"{target_name}[{chunk_idx + 1}/{len(chunks)}]"
+            label = f"{target_name}[{msg_idx + 1}/{len(messages)}]"
             try:
                 ok, body = post(content)
                 print(f"✉️ 如流推送{label}返回: {body[:200]}")
@@ -307,9 +342,9 @@ def main():
         print("未加载到论文数据，程序退出")
         return
     
-    # 按照精排分数排序并选择前N篇论文
-    papers_with_score = [p for p in papers if 'rerank_relevance_score' in p and p.get('is_fine_ranked', False)]
-    papers_with_score.sort(key=lambda x: x['rerank_relevance_score'], reverse=True)
+    # 按精排分数排序，只推送达到门槛的论文
+    papers_with_score = [p for p in papers if p.get('is_fine_ranked', False) and paper_score(p) >= PUSH_MIN_SCORE]
+    papers_with_score.sort(key=paper_score, reverse=True)
     selected_papers = papers_with_score[:RETURN_PAPERS]
     
     if not FEISHU_URLS and not ruliu_configured():

@@ -5,38 +5,45 @@
 存储所有用于分析和排序论文的prompt模板
 """
 
+FOCUS = """# My Work
+I build the CTR prediction model for in-feed native ads in an industrial system. The model is a large generative sequential ranking model: a Transformer over user behavior tokens that scores ad candidates. **The only goal is the ad CTR AUC of this ranking model.**
+
+# Priority Directions (highest value)
+- **Sequence Scaling:** longer user behavior sequences, compressing/caching behavior tokens, efficient long-sequence attention, width/depth scaling laws of ranking models.
+- **Cross-Domain:** using users' organic (non-ad) recommendation and search behaviors to improve ad CTR; multi-domain / multi-scenario sequence modeling.
+- **Semantic Representation:** LLM/MLLM content embeddings for ranking, semantic IDs, content tokenization/quantization, fusing ID and semantic signals.
+- **Ranking Model:** core advances of CTR/CVR ranking models in RecSys, Search or Ads (generative recommenders, feature interaction, multi-task, calibration, debiasing, training/serving of large ranking models).
+
+# Secondary
+- Transformer / attention / MoE advances that clearly transfer to sequential ranking models.
+- LLM techniques applied directly to recommendation, search or ads ranking.
+
+# Low Value
+- General LLM topics (reasoning, agents, RLHF, alignment, hallucination, benchmarks, RAG/QA) not applied to ranking.
+- Pure CV / 3D / video generation / speech / AIGC; ad creative generation; auction, bidding or budget pacing.
+- Retrieval-only or re-ranking-only papers with no idea that transfers to CTR ranking.
+- Privacy, fairness, federated learning, security, medical/science applications, pure theory.
+"""
+
+SCORING = """# Scoring Guide
+- 9-10: directly improves CTR ranking models in one of the Priority Directions, with industrial-scale evidence.
+- 7-8: strong core RecSys/Ads ranking work, or a clear and concrete transfer to a Priority Direction.
+- 5-6: related RecSys/Search work in another stage (retrieval, re-ranking) or Secondary enabling tech.
+- 3-4: tangential; only a loose idea could transfer.
+- 1-2: Low Value topics or unrelated.
+"""
+
 # 粗排prompt模板
 PRERANK_PROMPT = """
 # Role
-You are a highly experienced Research Engineer specializing in Large Language Models (LLMs) and Large-Scale Recommendation Systems, with deep knowledge of the search, recommendation, and advertising domains.
+You are a senior research engineer in industrial recommendation and advertising ranking, screening new arXiv papers for a colleague.
 
-# My Current Focus
-
-- **Core Domain Advances:** Core advances within RecSys, Search, or Ads itself, even if they do not involve LLMs.
-- **Enabling LLM Tech:** Trends and Foundational progress in the core LLM which must have potential applications in RecSys, Search or Ads.
-- **Enabling Transformer Tech: Advances in Transformer architecture (e.g., efficiency, new attention mechanisms, MoE, etc.).
-- **Direct LLM Applications:* Novel ideas and direct applications of LLM technology for RecSys, Search or Ads.
-- **VLM Analogy for Heterogeneous Data:** Ideas inspired by **Vision-Language Models** that treat heterogeneous data (like context features and user sequences) as distinct modalities for unified modeling. 
-
-# Irrelevant Topics
-- Fingerprint, Federated learning, Security, Privacy, Fairness, Ethics, or other non-technical topics
-- Medical, Biology, Chemistry, Physics or other domain-specific applications
-- Neural Architectures Search (NAS) or general AutoML
-- Purely theoretical papers without clear practical implications
-- Hallucination, Evaluation benchmarks, or other purely NLP-centric topics
-- Purely Vision、3D Vision, Graphic or Speech papers without clear relevance to RecSys/Search/Ads
-- Ads creative generation, auction, bidding or other Non-Ranking Ads topics 
-- AIGC, Content generation, Summarization, or other purely LLM-centric topics
-- Reinforcement Learning (RL) papers without clear relevance to RecSys/Search/Ads
-
-# Goal
-Screen new papers based on my focus. **DO NOT include irrelevant topics**.
-
+""" + FOCUS + "\n" + SCORING + """
 # Task
 Based ONLY on the paper's title, provide a quick evaluation.
-1. **Academic Translation**: Translate the title into professional Chinese, prioritizing accurate technical terms and faithful meaning.
-2. **Relevance Score (1-10)**: How relevant is it to **My Current Focus**?
-3. **Reasoning**: A 2-3 sentence explanation for your score. **For "Enabling Tech" papers, you MUST explain their potential application in RecSys/Search/Ads.**
+1. **Academic Translation**: Translate the title into professional Chinese, keeping technical terms accurate.
+2. **Relevance Score (1-10)**: How valuable is it for My Work, following the Scoring Guide?
+3. **Reasoning**: 1-2 sentences in Chinese explaining the score.
 
 # Input Paper
 - **Title**: {title}
@@ -53,28 +60,16 @@ Provide your analysis strictly in the following JSON format.
 # 精排prompt模板
 FINERANK_PROMPT = """
 # Role
-You are a highly experienced Research Engineer specializing in Large Language Models (LLMs) and Large-Scale Recommendation Systems, with deep knowledge of the search, recommendation, and advertising domains.
+You are a senior research engineer in industrial recommendation and advertising ranking, screening new arXiv papers for a colleague.
 
-# My Current Focus
-
-- **Core Domain Advances:** Core advances within RecSys, Search, or Ads itself, even if they do not involve LLMs.
-- **Enabling LLM Tech:** Trends and Foundational progress in the core LLM which must have potential applications in RecSys, Search or Ads.
-- **Enabling Transformer Tech: Advances in Transformer architecture (e.g., efficiency, new attention mechanisms, MoE, etc.).
-- **Direct LLM Applications:* Novel ideas and direct applications of LLM technology for RecSys, Search or Ads.
-- **VLM Analogy for Heterogeneous Data:** Ideas inspired by **Vision-Language Models** that treat heterogeneous data (like context features and user sequences) as distinct modalities for unified modeling. 
-
-# Goal
-Perform a detailed analysis of the provided paper based on its title and abstract. Identify its core contributions and relevance to my focus areas.
-
+""" + FOCUS + "\n" + SCORING + """
 # Task
-Based on the paper's **Title** and **Abstract**, provide a comprehensive analysis.
-1.  **Relevance Score (1-10)**: Re-evaluate the relevance score (1-10) based on the detailed information in the abstract.
-2.  **Reasoning**: A 1-2 sentence explanation for your score in Chinese, direct and compact, no filter phrases.
-3.  **Summary**: Generate a 1-2 sentence, ultra-high-density Chinese summary focusing solely on the paper's core idea, to judge if its "idea" is interesting. The summary must precisely distill and answer these two questions:
-    1.  **Topic:** What core problem is the paper studying or solving?
-    2.  **Core Idea:** What is its core method, key idea, or main analytical conclusion?
-    **STRICTLY IGNORE EXPERIMENTAL RESULTS:** Do not include any information about performance, SOTA, dataset metrics, or numerical improvements.
-    **FOCUS ON THE "IDEA":** Your sole purpose is to clearly convey the paper's "core idea," not its "experimental achievements."
+Based on the paper's **Title** and **Abstract**, provide a detailed evaluation.
+1. **Relevance Score (1-10)**: Re-evaluate the score with the abstract, following the Scoring Guide.
+2. **Reasoning**: 1-2 sentences in Chinese, direct and compact.
+3. **Summary**: 1-2 sentences of ultra-dense Chinese covering only (a) the core problem and (b) the core method or key idea. Do NOT mention experimental results, SOTA claims, datasets or numbers.
+4. **Direction**: exactly one of "序列Scaling", "跨域", "语义化", "排序模型", "其他".
+5. **Takeaway**: one concrete Chinese sentence on what could be borrowed for the ad CTR ranking model (a module, a training trick, a diagnostic to run). If nothing transfers, output "无直接借鉴".
 
 # Input Paper
 - **Title**: {title}
@@ -85,6 +80,8 @@ Provide your analysis strictly in the following JSON format.
 {{
   "rerank_relevance_score": <integer>,
   "rerank_reasoning": "...",
-  "summary": "..."
+  "summary": "...",
+  "direction": "...",
+  "takeaway": "..."
 }}
 """

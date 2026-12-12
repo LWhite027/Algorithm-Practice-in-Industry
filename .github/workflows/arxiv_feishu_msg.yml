@@ -64,6 +64,7 @@ jobs:
           RULIU_WEBHOOK: ${{ secrets.RULIU_WEBHOOK }}
           RULIU_GROUP_ID: ${{ secrets.RULIU_GROUP_ID }}
           RULIU_TO_USER: ${{ secrets.RULIU_TO_USER }}
+          DAILY_PAGE_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/arxiv_daily
           # 确保脚本可以找到所需模块
           PYTHONPATH: ${{ github.workspace }}
         run: |

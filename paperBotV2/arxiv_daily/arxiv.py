@@ -27,6 +27,15 @@ TARGET_CATEGORYS = [cat.strip() for cat in TARGET_CATEGORYS.split(',')]
 MAX_PAPERS = int(os.environ.get("MAX_PAPERS", "100"))
 ROUGH_SCORE_THRESHOLD = int(os.environ.get("ROUGH_SCORE_THRESHOLD", "4"))
 RETURN_PAPERS = int(os.environ.get("RETURN_PAPERS", "20"))
+# 粗排通过后，按粗排分数取前 N 篇读摘要精排；推送篇数由推送脚本按分数门槛决定
+FINE_RANK_PAPERS = int(os.environ.get("FINE_RANK_PAPERS", str(RETURN_PAPERS)))
+# 这些分类量大且多数与推荐广告无关，只抓摘要命中关键词的论文；关键词用 | 分隔，可含空格短语
+ARXIV_KEYWORD_FILTER_CATEGORYS = [
+    cat.strip() for cat in os.environ.get("ARXIV_KEYWORD_FILTER_CATEGORYS", "").split(',') if cat.strip()
+]
+ARXIV_FILTER_KEYWORDS = [
+    kw.strip() for kw in os.environ.get("ARXIV_FILTER_KEYWORDS", "").split('|') if kw.strip()
+]
 ARXIV_LOOKBACK_HOURS = int(os.environ.get("ARXIV_LOOKBACK_HOURS", "36"))
 ARXIV_PAGE_SIZE = int(os.environ.get("ARXIV_PAGE_SIZE", "100"))
 ARXIV_MAX_PAGES = int(os.environ.get("ARXIV_MAX_PAGES", "20"))
@@ -275,6 +284,11 @@ def get_daily_arxiv_papers(category='cs.CL', max_results=20):
     start_date_str = start_utc.strftime('%Y%m%d%H%M%S')
     end_date_str = end_utc.strftime('%Y%m%d%H%M%S')
     search_query = f'cat:{category} AND submittedDate:[{start_date_str} TO {end_date_str}]'
+    if category in ARXIV_KEYWORD_FILTER_CATEGORYS and ARXIV_FILTER_KEYWORDS:
+        keyword_query = ' OR '.join(
+            f'abs:"{kw}"' if ' ' in kw else f'abs:{kw}' for kw in ARXIV_FILTER_KEYWORDS
+        )
+        search_query += f' AND ({keyword_query})'
 
     page_size = min(max_results, ARXIV_PAGE_SIZE)
     max_pages = get_category_max_pages(category)
@@ -620,10 +634,10 @@ def perform_rough_ranking(all_papers, run_status=None):
 
 def perform_fine_ranking(filtered_papers, all_papers, run_status=None):
     """执行精排并标记精排状态"""
-    final_papers = fine_rank_papers(filtered_papers, paper_count=RETURN_PAPERS)
+    final_papers = fine_rank_papers(filtered_papers, paper_count=FINE_RANK_PAPERS)
     if run_status:
         run_status.record_fine_rank(
-            total=min(len(filtered_papers), RETURN_PAPERS),
+            total=min(len(filtered_papers), FINE_RANK_PAPERS),
             success=len(final_papers),
             scores=[paper.get('rerank_relevance_score', 0) for paper in final_papers],
         )

@@ -60,7 +60,10 @@ jobs:
           FEISHU_URL: ${{ secrets.FEISHU_URL }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           # 目标分类，使用逗号分隔的字符串格式
-          TARGET_CATEGORYS: "cs.IR,cs.CL,cs.CV"
+          TARGET_CATEGORYS: "cs.IR,cs.CL,cs.LG,cs.CV"
+          # cs.LG / cs.CV 量大，只抓摘要命中这些关键词的论文
+          ARXIV_KEYWORD_FILTER_CATEGORYS: "cs.LG,cs.CV"
+          ARXIV_FILTER_KEYWORDS: "recommendation|recommender|recommendations|advertising|CTR|click-through|ranking|user behavior|personalization|e-commerce|semantic ID|retrieval"
           # 单页抓取数量，实际抓取会按页遍历
           MAX_PAPERS: "100"
           # arXiv 周五、周六晚不公告，回看 5 天覆盖周末积压，重复论文由历史去重剔除
@@ -68,7 +71,7 @@ jobs:
           # arXiv API 分页和限流保护配置
           ARXIV_PAGE_SIZE: "100"
           ARXIV_MAX_PAGES: "20"
-          ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:10,cs.CV:10"
+          ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:10,cs.LG:6,cs.CV:6"
           ARXIV_REQUEST_INTERVAL: "60"
           ARXIV_CATEGORY_INTERVAL: "120"
           ARXIV_JITTER_SECONDS: "120"
@@ -82,6 +85,7 @@ jobs:
           ROUGH_SCORE_THRESHOLD: "4"
           # 返回论文数量
           RETURN_PAPERS: "20"
+          FINE_RANK_PAPERS: "50"
           # 确保脚本可以找到paperBotV2模块
           PYTHONPATH: ${{ github.workspace }}
           # 实时刷新 Python 日志，避免长抓取阶段看起来像卡住
