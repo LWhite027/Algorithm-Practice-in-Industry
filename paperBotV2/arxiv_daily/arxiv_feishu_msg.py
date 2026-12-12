@@ -16,6 +16,8 @@ RULIU_APP_KEY = os.environ.get("RULIU_APP_KEY", "").strip()
 RULIU_APP_SECRET = os.environ.get("RULIU_APP_SECRET", "").strip()
 RULIU_WEBHOOK = os.environ.get("RULIU_WEBHOOK", "").strip()
 RULIU_GROUP_ID = os.environ.get("RULIU_GROUP_ID", "").strip()
+# 只发给个人时填如流用户名（多人用 | 分隔），只支持应用机器人凭证；可与群号同时配置
+RULIU_TO_USER = os.environ.get("RULIU_TO_USER", "").strip()
 # GitHub Actions 访问不到内网域名 apiin.im.baidu.com，统一走公网域名
 RULIU_API_BASE = "https://api.im.baidu.com"
 RULIU_PAPERS_PER_MSG = int(os.environ.get("RULIU_PAPERS_PER_MSG", "5"))
@@ -156,7 +158,8 @@ def send_papers_to_feishu(papers, feishu_urls=None):
 
 
 def ruliu_configured():
-    return bool(RULIU_GROUP_ID and ((RULIU_APP_KEY and RULIU_APP_SECRET) or RULIU_WEBHOOK))
+    has_app = bool(RULIU_APP_KEY and RULIU_APP_SECRET)
+    return bool((RULIU_GROUP_ID and (has_app or RULIU_WEBHOOK)) or (RULIU_TO_USER and has_app))
 
 
 def get_ruliu_app_token():
@@ -212,13 +215,32 @@ def post_ruliu_md(content, group_id, token=None):
     return ok, ret.text[:500]
 
 
+def post_ruliu_user_md(content, to_user, token):
+    """用应用机器人给个人发一条 MD 消息，to_user 为如流用户名，多人用 | 分隔。返回 (成功与否, 响应文本)。"""
+    headers = {
+        "Authorization": f"Bearer-{token}",
+        "Content-Type": "application/json; charset=utf-8",
+        "LOGID": str(int(time.time() * 1000000)),
+    }
+    payload = {"touser": to_user, "msgtype": "md", "md": {"content": content}}
+    ret = requests.post(f"{RULIU_API_BASE}/api/v1/app/message/send",
+                        headers=headers, json=payload, timeout=30)
+    ok = ret.ok and ret.json().get("code") == "ok"
+    return ok, ret.text[:500]
+
+
 def send_papers_to_ruliu(papers, group_id=None):
-    """按 RULIU_PAPERS_PER_MSG 篇一条，把论文以 MD 消息发到如流群。"""
+    """按 RULIU_PAPERS_PER_MSG 篇一条，把论文以 MD 消息发到如流群和/或个人。"""
     group_id = group_id or RULIU_GROUP_ID
     if not ruliu_configured():
-        print("⚠️ 如流未配置（需要 RULIU_GROUP_ID，以及 RULIU_APP_KEY/RULIU_APP_SECRET 或 RULIU_WEBHOOK），跳过如流推送")
+        print("⚠️ 如流未配置（需要 RULIU_GROUP_ID 或 RULIU_TO_USER，以及 RULIU_APP_KEY/RULIU_APP_SECRET 或 RULIU_WEBHOOK），跳过如流推送")
         return
     token = get_ruliu_app_token() if RULIU_APP_KEY and RULIU_APP_SECRET else None
+    targets = []
+    if group_id:
+        targets.append((f"群{group_id}", lambda content: post_ruliu_md(content, group_id, token)))
+    if RULIU_TO_USER and token:
+        targets.append((RULIU_TO_USER, lambda content: post_ruliu_user_md(content, RULIU_TO_USER, token)))
 
     date = datetime.now().strftime('%Y-%m-%d')
     chunks = [papers[i:i + RULIU_PAPERS_PER_MSG] for i in range(0, len(papers), RULIU_PAPERS_PER_MSG)]
@@ -236,14 +258,16 @@ def send_papers_to_ruliu(papers, group_id=None):
                 paper.get('summary', ''),
                 "",
             ]
-        label = f"[{chunk_idx + 1}/{len(chunks)}]"
-        try:
-            ok, body = post_ruliu_md("\n".join(lines).strip(), group_id, token)
-            print(f"✉️ 如流推送{label}返回: {body[:200]}")
-            if not ok:
-                failures.append(f"{label} body={body}")
-        except (requests.RequestException, ValueError) as e:
-            failures.append(f"{label} 请求失败: {e}")
+        content = "\n".join(lines).strip()
+        for target_name, post in targets:
+            label = f"{target_name}[{chunk_idx + 1}/{len(chunks)}]"
+            try:
+                ok, body = post(content)
+                print(f"✉️ 如流推送{label}返回: {body[:200]}")
+                if not ok:
+                    failures.append(f"{label} body={body}")
+            except (requests.RequestException, ValueError) as e:
+                failures.append(f"{label} 请求失败: {e}")
 
     if failures:
         raise RuntimeError("如流推送存在失败:\n" + "\n".join(failures))

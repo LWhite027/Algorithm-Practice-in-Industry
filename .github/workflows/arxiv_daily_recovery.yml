@@ -178,6 +178,7 @@ jobs:
           RULIU_APP_SECRET: ${{ secrets.RULIU_APP_SECRET }}
           RULIU_WEBHOOK: ${{ secrets.RULIU_WEBHOOK }}
           RULIU_GROUP_ID: ${{ secrets.RULIU_GROUP_ID }}
+          RULIU_TO_USER: ${{ secrets.RULIU_TO_USER }}
           PYTHONPATH: ${{ github.workspace }}
         run: |
           cd paperBotV2/arxiv_daily
