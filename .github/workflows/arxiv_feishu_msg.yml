@@ -59,6 +59,8 @@ jobs:
         env:
           # 可配置的环境变量
           FEISHU_URL: ${{ secrets.FEISHU_URL }}
+          RULIU_WEBHOOK: ${{ secrets.RULIU_WEBHOOK }}
+          RULIU_GROUP_ID: ${{ secrets.RULIU_GROUP_ID }}
           # 确保脚本可以找到所需模块
           PYTHONPATH: ${{ github.workspace }}
         run: |

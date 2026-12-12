@@ -9,6 +9,10 @@ FEISHU_URLS = os.environ.get("FEISHU_URL", "").split(',')
 # 去除空字符串和空格
 FEISHU_URLS = [url.strip() for url in FEISHU_URLS if url.strip()]
 RETURN_PAPERS = int(os.environ.get("RETURN_PAPERS", "20"))
+# 如流群机器人 webhook（群设置 → 机器人 → 添加机器人 → 复制 webhook 地址）及群号
+RULIU_WEBHOOK = os.environ.get("RULIU_WEBHOOK", "").strip()
+RULIU_GROUP_ID = os.environ.get("RULIU_GROUP_ID", "").strip()
+RULIU_PAPERS_PER_MSG = int(os.environ.get("RULIU_PAPERS_PER_MSG", "5"))
 
 
 def get_latest_json_file(json_dir):
@@ -145,6 +149,53 @@ def send_papers_to_feishu(papers, feishu_urls=None):
         raise RuntimeError("飞书推送存在失败:\n" + "\n".join(failures))
 
 
+def send_papers_to_ruliu(papers, webhook=None, group_id=None):
+    """按 RULIU_PAPERS_PER_MSG 篇一条，把论文以 MD 消息发到如流群。"""
+    webhook = webhook or RULIU_WEBHOOK
+    group_id = group_id or RULIU_GROUP_ID
+    if not webhook or not group_id:
+        print("⚠️ RULIU_WEBHOOK 或 RULIU_GROUP_ID 未设置，跳过如流推送")
+        return
+    # 机器人页面给的是内网域名 apiin.im.baidu.com，GitHub Actions 只能访问公网域名
+    webhook = webhook.replace("://apiin.im.baidu.com", "://api.im.baidu.com")
+    webhook = webhook.replace("http://api.im.baidu.com", "https://api.im.baidu.com")
+
+    date = datetime.now().strftime('%Y-%m-%d')
+    chunks = [papers[i:i + RULIU_PAPERS_PER_MSG] for i in range(0, len(papers), RULIU_PAPERS_PER_MSG)]
+    failures = []
+    for chunk_idx, chunk in enumerate(chunks):
+        start = chunk_idx * RULIU_PAPERS_PER_MSG
+        lines = [f"**arXiv 每日论文 · {date}**（{start + 1}-{start + len(chunk)}/{len(papers)}）", ""]
+        for offset, paper in enumerate(chunk, start + 1):
+            score = paper.get('rerank_relevance_score')
+            score_text = f"{'⭐' * score} {score}分" if isinstance(score, int) else "N/A"
+            lines += [
+                f"**{offset}. [{paper['title']}]({paper['url']})**",
+                paper.get('translation', ''),
+                score_text,
+                paper.get('summary', ''),
+                "",
+            ]
+        payload = {
+            "message": {
+                "header": {"toid": [int(group_id)]},
+                "body": [{"type": "MD", "content": "\n".join(lines).strip()}],
+            }
+        }
+        label = f"[{chunk_idx + 1}/{len(chunks)}]"
+        try:
+            ret = requests.post(webhook, json=payload, timeout=10)
+            print(f"✉️ 如流推送{label}返回: {ret.status_code} {ret.text[:200]}")
+            data = ret.json() if ret.ok else {}
+            if not ret.ok or data.get("errcode", data.get("code", 0)) not in (0, "ok"):
+                failures.append(f"{label} HTTP {ret.status_code}; body={ret.text[:500]}")
+        except (requests.RequestException, ValueError) as e:
+            failures.append(f"{label} 请求失败: {e}")
+
+    if failures:
+        raise RuntimeError("如流推送存在失败:\n" + "\n".join(failures))
+
+
 def main():
     """主函数，读取最新论文数据并发送飞书消息"""
     # 获取当前脚本所在目录（paperBotV2/arxiv_daily目录）
@@ -184,19 +235,24 @@ def main():
     papers_with_score.sort(key=lambda x: x['rerank_relevance_score'], reverse=True)
     selected_papers = papers_with_score[:RETURN_PAPERS]
     
-    # 检查是否有有效的飞书URL
-    if not FEISHU_URLS:
-        print("⚠️ 环境变量FEISHU_URL未设置或为空，无法发送飞书消息")
+    if not FEISHU_URLS and not (RULIU_WEBHOOK and RULIU_GROUP_ID):
+        print("⚠️ 飞书 FEISHU_URL 和如流 RULIU_WEBHOOK/RULIU_GROUP_ID 都未设置，无法推送")
         return
-        
-    print(f"📤 准备发送 {len(selected_papers)} 篇论文到 {len(FEISHU_URLS)} 个飞书URL...")
-    
-    # 发送到飞书
-    if selected_papers:
-        send_papers_to_feishu(selected_papers)
-        print("✅ 飞书消息发送完成！")
-    else:
+
+    if not selected_papers:
         print("⚠️ 没有符合条件的论文可以发送")
+        return
+
+    print(f"📤 准备推送 {len(selected_papers)} 篇论文...")
+    errors = []
+    for name, sender in (("飞书", send_papers_to_feishu), ("如流", send_papers_to_ruliu)):
+        try:
+            sender(selected_papers)
+        except RuntimeError as e:
+            errors.append(f"{name}: {e}")
+    if errors:
+        raise RuntimeError("\n".join(errors))
+    print("✅ 消息推送完成！")
 
 
 if __name__ == "__main__":
