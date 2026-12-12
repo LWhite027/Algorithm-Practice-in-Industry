@@ -61,6 +61,34 @@ def load_paper_data(file_path):
         return []
 
 
+def build_card(papers):
+    """构造内联卡片；原作者的卡片模板 AAqxH62u1uNko 归属其飞书应用，其他机器人无法使用。"""
+    date = datetime.now().strftime('%Y-%m-%d')
+    elements = []
+    for idx, paper in enumerate(papers, 1):
+        score = paper.get('rerank_relevance_score')
+        score_text = f"{'⭐️' * score} {score}分" if isinstance(score, int) else "N/A"
+        if elements:
+            elements.append({"tag": "hr"})
+        elements.append({
+            "tag": "markdown",
+            "content": (
+                f"**{idx}. [{paper['title']}]({paper['url']})**\n"
+                f"{paper.get('translation', '')}\n"
+                f"{score_text}\n"
+                f"{paper.get('summary', '')}"
+            ),
+        })
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "template": "blue",
+            "title": {"tag": "plain_text", "content": f"arXiv 每日论文 · {date}"},
+        },
+        "elements": elements,
+    }
+
+
 def send_papers_to_feishu(papers, feishu_urls=None):
     # 如果没有指定URL列表，使用默认的FEISHU_URLS
     if feishu_urls is None:
@@ -73,40 +101,11 @@ def send_papers_to_feishu(papers, feishu_urls=None):
         print("⚠️ 没有有效的飞书URL，跳过发送消息")
         return
     
-    date = datetime.now().strftime('%Y-%m-%d')
-    
-    card_data = {
-        "type": "template",
-        "data": {
-            "template_id": "AAqxH62u1uNko",
-            "template_version_name": "1.0.8",
-            "template_variable": {
-                "loop": [],
-                "date": date
-            }
-        }
-    }
-
-    for paper in papers:
-        title = paper['title']
-        translation = paper.get('translation', 'N/A')
-        score = paper.get('rerank_relevance_score', 'N/A')
-        summary = paper.get('summary', 'N/A')
-        url = paper['url']
-        
-        paper = f"[{title}]({url})"
-        score = "⭐️" * score + f" <text_tag color='blue'>{score}分</text_tag>" if isinstance(score, int) else "N/A"
-        
-        card_data['data']['template_variable']['loop'].append({
-            "paper": paper,
-            "translation": translation,
-            "score": score,
-            "summary": summary
-        })
-        
-    card = json.dumps(card_data)
-    body = json.dumps({"msg_type": "interactive", "card": card})
-    headers = {"Content-Type": "application/json"}
+    body = json.dumps(
+        {"msg_type": "interactive", "card": build_card(papers)},
+        ensure_ascii=False,
+    ).encode('utf-8')
+    headers = {"Content-Type": "application/json; charset=utf-8"}
     failures = []
     
     # 向每个飞书URL发送消息

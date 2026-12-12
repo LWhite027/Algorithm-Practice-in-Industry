@@ -63,12 +63,12 @@ jobs:
           TARGET_CATEGORYS: "cs.IR,cs.CL,cs.CV"
           # 单页抓取数量，实际抓取会按页遍历
           MAX_PAPERS: "100"
-          # 回看最近36小时，减少 arXiv 更新延迟导致的漏抓
-          ARXIV_LOOKBACK_HOURS: "36"
+          # arXiv 周五、周六晚不公告，回看 5 天覆盖周末积压，重复论文由历史去重剔除
+          ARXIV_LOOKBACK_HOURS: "120"
           # arXiv API 分页和限流保护配置
           ARXIV_PAGE_SIZE: "100"
           ARXIV_MAX_PAGES: "20"
-          ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:8,cs.CV:5"
+          ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:10,cs.CV:10"
           ARXIV_REQUEST_INTERVAL: "60"
           ARXIV_CATEGORY_INTERVAL: "120"
           ARXIV_JITTER_SECONDS: "120"

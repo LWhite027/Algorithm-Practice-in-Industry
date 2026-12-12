@@ -63,10 +63,10 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TARGET_CATEGORYS: "cs.IR,cs.CL,cs.CV"
           MAX_PAPERS: "100"
-          ARXIV_LOOKBACK_HOURS: "36"
+          ARXIV_LOOKBACK_HOURS: "120"
           ARXIV_PAGE_SIZE: "100"
           ARXIV_MAX_PAGES: "20"
-          ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:8,cs.CV:5"
+          ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:10,cs.CV:10"
           ARXIV_REQUEST_INTERVAL: "60"
           ARXIV_CATEGORY_INTERVAL: "120"
           ARXIV_JITTER_SECONDS: "120"

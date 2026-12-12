@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
 from tenacity import retry, stop_after_attempt, wait_random_exponential
-from openai import APIConnectionError, RateLimitError, APIStatusError
+from openai import APIConnectionError, RateLimitError, APIStatusError, InternalServerError
 from .prompts import PRERANK_PROMPT, FINERANK_PROMPT
 from .status import ArxivDailyStatus
 
@@ -18,6 +18,9 @@ from .status import ArxivDailyStatus
 # 支持多个飞书URL，用逗号分隔
 FEISHU_URLS = [url.strip() for url in os.environ.get("FEISHU_URL", "").split(',') if url.strip()]
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", None)
+# deepseek-chat 已于 2026-07-24 下线，调用会返回 400 Model Not Exist
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
+DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 # TARGET_CATEGORYS 使用逗号分隔的字符串格式
 TARGET_CATEGORYS = os.environ.get("TARGET_CATEGORYS", "cs.IR,cs.CL,cs.CV")
 TARGET_CATEGORYS = [cat.strip() for cat in TARGET_CATEGORYS.split(',')]
@@ -210,16 +213,15 @@ def request_arxiv_page(base_urls, query_params):
 
 @retry(wait=wait_random_exponential(min=1, max=60), stop=stop_after_attempt(5))
 def call_deepseek_api(prompt_content: str,
-                      
                       api_key: str = None,
-                      model: str = "deepseek-chat",
-                      base_url: str = "https://api.deepseek.com/v1"):
+                      model: str = DEEPSEEK_MODEL,
+                      base_url: str = DEEPSEEK_BASE_URL):
     """
     调用 DeepSeek API 并以 JSON 格式返回结果。
     Args:
         prompt_content (str): 发送给模型的完整提示词内容。
         api_key (str, optional): 你的 DeepSeek API Key。如果为 None，会尝试从环境变量 'DEEPSEEK_API_KEY' 读取。
-        model (str, optional): 使用的模型名称。默认为 "deepseek-chat"。
+        model (str, optional): 使用的模型名称。默认取环境变量 DEEPSEEK_MODEL，未设置时为 "deepseek-flash"。
         base_url (str, optional): API 的基础 URL。默认为 DeepSeek 的官方地址。
     Returns:
         dict: 解析后的 JSON 对象。如果发生错误，则返回 None。
@@ -238,13 +240,19 @@ def call_deepseek_api(prompt_content: str,
         response = client.chat.completions.create(
             model=model,
             messages=messages,
-            response_format={'type': 'json_object'}  # 强制返回 JSON
+            response_format={'type': 'json_object'},  # 强制返回 JSON
+            # deepseek-flash 默认开启 thinking，打分任务不需要，关掉以免变慢、多计费
+            extra_body={'thinking': {'type': 'disabled'}},
         )
         response_content = response.choices[0].message.content
         return json.loads(response_content)
-    except (APIConnectionError, RateLimitError, APIStatusError) as e:
+    except (APIConnectionError, RateLimitError, InternalServerError) as e:
         print(f"🔄 API 遇到可重试错误: {e}。正在由 tenacity 进行重试...")
         raise  # 必须重新抛出异常，tenacity 才能捕获并执行重试策略
+    except APIStatusError as e:
+        # 400 模型不存在、401 Key 无效、402 余额不足等，重试无意义
+        print(f"❌ API 返回不可重试错误 (HTTP {e.status_code}): {e}")
+        return None
     except ImportError:
         print("📦 错误：'openai' 库未安装。请运行 'pip install openai'。")
         return None
@@ -497,27 +505,35 @@ def send_papers_to_feishu(papers, feishu_urls=None):
         except Exception as e:
             print(f"❌ 飞书推送[{idx+1}/{len(feishu_urls)}]失败: {e}")
 
-def get_papers_from_all_categories(run_status=None):
-    """从所有指定分类获取论文并初始化状态标记，去除与前一天重复的论文"""
-    all_papers = {}
-    
-    # 获取当前脚本所在目录（paperBotV2目录）
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    
-    # 获取前一天的日期
-    yesterday = datetime.now() - timedelta(days=1)
-    yesterday_file = os.path.join(current_dir, "data", f"{yesterday.strftime('%Y%m%d')}.json")
-    
-    # 读取前一天的论文ID集合（用于去重）
-    yesterday_paper_ids = set()
-    if os.path.exists(yesterday_file):
+def load_seen_paper_ids():
+    """读取历史上已处理过的论文ID：全量 results.json，加上天级文件兜底。"""
+    data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    today_name = f"{datetime.now().strftime('%Y%m%d')}.json"
+    seen = set()
+    today_ids = set()
+    if not os.path.isdir(data_dir):
+        return seen
+    for name in os.listdir(data_dir):
+        if not name.endswith('.json'):
+            continue
         try:
-            with open(yesterday_file, 'r', encoding='utf-8') as f:
-                yesterday_data = json.load(f)
-                yesterday_paper_ids = set(yesterday_data.keys())
-            print(f"📋 已加载前一天的论文ID集合，共 {len(yesterday_paper_ids)} 篇论文。")
+            with open(os.path.join(data_dir, name), 'r', encoding='utf-8') as f:
+                ids = json.load(f).keys()
         except Exception as e:
-            print(f"❌ 读取前一天论文文件失败: {e}")
+            print(f"⚠️ 读取历史论文文件 {name} 失败: {e}")
+            continue
+        (today_ids if name == today_name else seen).update(ids)
+    # 同日重跑时今天的论文已写入 results.json，不能把它们当成历史排除掉
+    seen -= today_ids
+    print(f"📋 已加载历史论文ID集合，共 {len(seen)} 篇论文。")
+    return seen
+
+
+def get_papers_from_all_categories(run_status=None):
+    """从所有指定分类获取论文并初始化状态标记，去除历史上已处理过的论文"""
+    all_papers = {}
+
+    seen_paper_ids = load_seen_paper_ids()
     
     # 获取当前日期的所有分类论文
     for index, category in enumerate(TARGET_CATEGORYS):
@@ -554,16 +570,16 @@ def get_papers_from_all_categories(run_status=None):
                 pages=pages_fetched,
             )
         
-        # 添加到all_papers并初始化状态标记，跳过与前一天重复的论文
+        # 添加到all_papers并初始化状态标记，跳过历史上已处理过的论文
         for arxiv_id, paper in category_results.items():
-            if arxiv_id not in yesterday_paper_ids:
+            if arxiv_id not in seen_paper_ids:
                 paper['is_filtered'] = False  # 默认为未过滤
                 paper['is_fine_ranked'] = False  # 默认为未精排
                 all_papers[arxiv_id] = paper
         if index < len(TARGET_CATEGORYS) - 1:
             sleep_with_jitter(ARXIV_CATEGORY_INTERVAL, "分类之间请求间隔")
     
-    print(f"📚 获取到 {len(all_papers)} 篇论文（已去除与前一天重复的论文）。")
+    print(f"📚 获取到 {len(all_papers)} 篇论文（已去除历史上处理过的论文）。")
     return all_papers
 
 
@@ -593,6 +609,11 @@ def perform_rough_ranking(all_papers, run_status=None):
         if arxiv_id not in [p['arxiv_id'] for p in filtered_papers]:
             all_papers[arxiv_id]['is_filtered'] = True  # 未通过粗排的论文
     
+    if all_papers and not analyzed_papers:
+        raise RuntimeError(
+            f"粗排 {len(all_papers)} 篇论文全部调用 LLM 失败，"
+            f"请检查 DEEPSEEK_API_KEY、余额以及模型名 {DEEPSEEK_MODEL}"
+        )
     print(f"✨ 粗排筛选 {len(filtered_papers)} 篇高质量论文。")
     return filtered_papers
 
@@ -670,6 +691,9 @@ def process_papers():
     """处理并保存论文的主函数 - 协调各个子函数的执行"""
     run_status = ArxivDailyStatus()
     try:
+        if not DEEPSEEK_API_KEY:
+            raise RuntimeError("DEEPSEEK_API_KEY 未设置，请在仓库 Settings → Secrets → Actions 中配置")
+
         # 1. 获取论文
         run_status.update_stage("fetch")
         all_papers = get_papers_from_all_categories(run_status=run_status)
