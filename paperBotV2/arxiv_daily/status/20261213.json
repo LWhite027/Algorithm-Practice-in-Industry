@@ -2,38 +2,38 @@
   "date": "20261213",
   "status": "success",
   "stage": "completed",
-  "workflow": "arxiv_daily_recovery",
-  "run_id": "49053602885",
+  "workflow": "arxiv_daily_full",
+  "run_id": "49143949063",
   "run_attempt": "1",
   "trigger": "schedule",
-  "started_at": "2026-12-13T01:55:59+00:00",
-  "ended_at": "2026-12-13T02:23:32+00:00",
+  "started_at": "2026-12-13T18:00:59+00:00",
+  "ended_at": "2026-12-13T18:19:07+00:00",
   "fetch": {
     "success": true,
-    "total_papers": 1054,
+    "total_papers": 764,
     "by_category": {
       "cs.IR": {
         "success": true,
-        "papers": 46,
+        "papers": 36,
         "pages": 1,
         "error": ""
       },
       "cs.CL": {
         "success": true,
-        "papers": 262,
-        "pages": 3,
+        "papers": 180,
+        "pages": 2,
         "error": ""
       },
       "cs.LG": {
         "success": true,
-        "papers": 138,
-        "pages": 2,
+        "papers": 100,
+        "pages": 0,
         "error": ""
       },
       "cs.CV": {
         "success": true,
-        "papers": 608,
-        "pages": 7,
+        "papers": 448,
+        "pages": 5,
         "error": ""
       }
     }
@@ -45,8 +45,8 @@
     "fine_rank_total": 16,
     "fine_rank_success": 16,
     "fine_rank_failed": 0,
-    "avg_rough_score": 2.55,
-    "avg_fine_score": 3.88
+    "avg_rough_score": 2.53,
+    "avg_fine_score": 3.69
   },
   "output": {
     "daily_json_written": true,
