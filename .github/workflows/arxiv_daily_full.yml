@@ -85,7 +85,7 @@ jobs:
           ROUGH_SCORE_THRESHOLD: "4"
           # 返回论文数量
           RETURN_PAPERS: "20"
-          FINE_RANK_PAPERS: "50"
+          FINE_RANK_PAPERS: "80"
           # 确保脚本可以找到paperBotV2模块
           PYTHONPATH: ${{ github.workspace }}
           # 实时刷新 Python 日志，避免长抓取阶段看起来像卡住

@@ -10,7 +10,7 @@ from datetime import datetime
 FEISHU_URLS = os.environ.get("FEISHU_URL", "").split(',')
 # 去除空字符串和空格
 FEISHU_URLS = [url.strip() for url in FEISHU_URLS if url.strip()]
-RETURN_PAPERS = int(os.environ.get("RETURN_PAPERS", "20"))
+RETURN_PAPERS = int(os.environ.get("RETURN_PAPERS", "30"))
 # 精排分数 ≥ PUSH_DETAIL_SCORE 的详细展示，PUSH_MIN_SCORE 到其下 1 分的只列标题，更低的不推送
 PUSH_MIN_SCORE = int(os.environ.get("PUSH_MIN_SCORE", "5"))
 PUSH_DETAIL_SCORE = int(os.environ.get("PUSH_DETAIL_SCORE", "7"))
@@ -234,38 +234,72 @@ def post_ruliu_user_md(content, to_user, token):
     return ok, ret.text[:500]
 
 
+TIER_ORDER = {'必读': 0, '潜在思路': 1, '可看': 2}
+
+
 def paper_score(paper):
     score = paper.get('rerank_relevance_score')
     return score if isinstance(score, int) else 0
 
 
-def build_ruliu_messages(papers, date=None):
-    """必读（≥PUSH_DETAIL_SCORE）详细展示、每 RULIU_PAPERS_PER_MSG 篇一条；可看的只列标题放最后一条。"""
-    date = date or datetime.now().strftime('%Y-%m-%d')
-    detailed = [p for p in papers if paper_score(p) >= PUSH_DETAIL_SCORE]
-    brief = [p for p in papers if paper_score(p) < PUSH_DETAIL_SCORE]
-    header = f"**arXiv 每日论文 · {date}**　必读 {len(detailed)} 篇 · 可看 {len(brief)} 篇"
+def paper_tier(paper):
+    """新数据用精排写入的 push_tier；旧数据没有该字段时按分数门槛兜底。"""
+    if 'push_tier' in paper:
+        return paper['push_tier']
+    if paper_score(paper) >= PUSH_DETAIL_SCORE:
+        return '必读'
+    if paper_score(paper) >= PUSH_MIN_SCORE:
+        return '可看'
+    return ''
 
-    messages = []
-    for start in range(0, len(detailed), RULIU_PAPERS_PER_MSG):
-        lines = [header, ""] if start == 0 else []
-        for idx, paper in enumerate(detailed[start:start + RULIU_PAPERS_PER_MSG], start + 1):
-            arxiv_id = paper.get('arxiv_id', '').split('v')[0]
-            lines += [
-                f"**{idx}. {paper.get('translation') or paper['title']}**",
-                f"【{paper.get('direction') or '其他'}】{paper_score(paper)}分 · [{paper['title']}]({paper['url']}) · arXiv:{arxiv_id}",
-                paper.get('summary', ''),
-            ]
-            takeaway = paper.get('takeaway', '')
-            if takeaway and takeaway != '无直接借鉴':
-                lines.append(f"💡 {takeaway}")
-            lines.append("")
-        messages.append("\n".join(lines).strip())
+
+def format_detailed(idx, paper):
+    arxiv_id = paper.get('arxiv_id', '').split('v')[0]
+    meta = [f"【{paper.get('direction') or '其他'}】{paper_score(paper)}分"]
+    if 'transferability' in paper:
+        meta.append(f"可迁移 {paper['transferability']}")
+    if paper.get('potential_score'):
+        meta.append(f"潜力 {paper['potential_score']}")
+    evidence = ' / '.join(
+        v for v in (paper.get('evidence_setting'), paper.get('metric_type')) if v and v != '不明'
+    )
+    if evidence:
+        meta.append(evidence)
+    lines = [
+        f"**{idx}. {paper.get('translation') or paper['title']}**",
+        ' · '.join(meta),
+        f"[{paper['title']}]({paper['url']}) · arXiv:{arxiv_id}",
+        paper.get('summary', ''),
+    ]
+    takeaway = paper.get('takeaway', '')
+    if takeaway and takeaway != '无直接借鉴':
+        lines.append(f"💡 {takeaway}")
+    return lines + [""]
+
+
+def build_ruliu_messages(papers, date=None):
+    """必读、潜在思路详细展示，每 RULIU_PAPERS_PER_MSG 篇一条；可看只列标题放最后一条。"""
+    date = date or datetime.now().strftime('%Y-%m-%d')
+    groups = {tier: [p for p in papers if paper_tier(p) == tier] for tier in TIER_ORDER}
+    header = (f"**arXiv 每日论文 · {date}**　必读 {len(groups['必读'])} · "
+              f"潜在思路 {len(groups['潜在思路'])} · 可看 {len(groups['可看'])}")
+
+    messages, idx = [], 0
+    for tier in ('必读', '潜在思路'):
+        tier_papers = groups[tier]
+        for start in range(0, len(tier_papers), RULIU_PAPERS_PER_MSG):
+            lines = [header, ""] if not messages else []
+            if start == 0:
+                lines += [f"**▍{tier}**", ""]
+            for paper in tier_papers[start:start + RULIU_PAPERS_PER_MSG]:
+                idx += 1
+                lines += format_detailed(idx, paper)
+            messages.append("\n".join(lines).strip())
 
     tail = [] if messages else [header, ""]
-    if brief:
-        tail.append(f"**可看（{PUSH_MIN_SCORE}–{PUSH_DETAIL_SCORE - 1} 分）**")
-        for paper in brief:
+    if groups['可看']:
+        tail.append("**▍可看**")
+        for paper in groups['可看']:
             tail.append(
                 f"- 【{paper.get('direction') or '其他'}】{paper_score(paper)}分 "
                 f"[{paper.get('translation') or paper['title']}]({paper['url']})"
@@ -343,8 +377,8 @@ def main():
         return
     
     # 按精排分数排序，只推送达到门槛的论文
-    papers_with_score = [p for p in papers if p.get('is_fine_ranked', False) and paper_score(p) >= PUSH_MIN_SCORE]
-    papers_with_score.sort(key=paper_score, reverse=True)
+    papers_with_score = [p for p in papers if p.get('is_fine_ranked', False) and paper_tier(p)]
+    papers_with_score.sort(key=lambda p: (TIER_ORDER[paper_tier(p)], -paper_score(p)))
     selected_papers = papers_with_score[:RETURN_PAPERS]
     
     if not FEISHU_URLS and not ruliu_configured():

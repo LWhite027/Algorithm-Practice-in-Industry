@@ -81,7 +81,7 @@ jobs:
           ARXIV_API_BASE_URLS: "https://export.arxiv.org/api/query,https://arxiv.org/api/query"
           ROUGH_SCORE_THRESHOLD: "4"
           RETURN_PAPERS: "20"
-          FINE_RANK_PAPERS: "50"
+          FINE_RANK_PAPERS: "80"
           PYTHONPATH: ${{ github.workspace }}
           PYTHONUNBUFFERED: "1"
         run: |

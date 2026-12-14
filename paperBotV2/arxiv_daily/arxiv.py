@@ -403,30 +403,51 @@ def rough_rank_papers(results, filter_threshold=2, max_workers=10):
 DIRECTIONS = ["GRAB", "CTR/CVR", "Scaling", "语义化", "多模态", "跨域"]
 # 方向分达到该值才在消息里显示
 DIRECTION_SHOW_SCORE = int(os.environ.get("DIRECTION_SHOW_SCORE", "5"))
+# 分档规则：必读 = 方向分最高 ≥ MUST_READ_DIRECTION 且可迁移性 ≥ MUST_READ_TRANSFER；
+# 潜在思路 = 潜力分 ≥ POTENTIAL_SCORE；可看 = max(原口径分, 方向分最高) ≥ BROWSE_SCORE
+MUST_READ_DIRECTION = int(os.environ.get("MUST_READ_DIRECTION", "7"))
+MUST_READ_TRANSFER = int(os.environ.get("MUST_READ_TRANSFER", "6"))
+POTENTIAL_SCORE = int(os.environ.get("POTENTIAL_SCORE", "7"))
+BROWSE_SCORE = int(os.environ.get("BROWSE_SCORE", "5"))
 
 
-def apply_direction_scores(paper):
-    """最终精排分 = max(原作者口径分, 各方向分)，原口径分另存为 base_rerank_score。"""
+def to_score(value):
+    try:
+        return max(0, min(10, int(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def apply_fine_rank_scores(paper):
+    """规整模型输出的各维度分，并按规则给出推送档位 push_tier（必读 / 潜在思路 / 可看 / 空）。"""
     raw = paper.get('direction_scores')
     raw = raw if isinstance(raw, dict) else {}
-    scores = {}
-    for name in DIRECTIONS:
-        try:
-            scores[name] = max(0, min(10, int(raw.get(name, 0))))
-        except (TypeError, ValueError):
-            scores[name] = 0
-    try:
-        base = int(paper.get('rerank_relevance_score', 0))
-    except (TypeError, ValueError):
-        base = 0
+    scores = {name: to_score(raw.get(name)) for name in DIRECTIONS}
+    base = to_score(paper.get('rerank_relevance_score'))
+    top_direction = max(scores.values())
+    transfer = to_score(paper.get('transferability'))
+    potential = to_score(paper.get('potential_score'))
+
     paper['direction_scores'] = scores
     paper['base_rerank_score'] = base
-    paper['rerank_relevance_score'] = max([base] + list(scores.values()))
+    paper['transferability'] = transfer
+    paper['potential_score'] = potential
+    # 排序和网页展示用的总分
+    paper['rerank_relevance_score'] = max(base, top_direction)
     shown = sorted(
         ((name, score) for name, score in scores.items() if score >= DIRECTION_SHOW_SCORE),
         key=lambda item: item[1], reverse=True,
     )[:3]
     paper['direction'] = ' · '.join(f"{name} {score}" for name, score in shown) or '其他'
+
+    if top_direction >= MUST_READ_DIRECTION and transfer >= MUST_READ_TRANSFER:
+        paper['push_tier'] = '必读'
+    elif potential >= POTENTIAL_SCORE:
+        paper['push_tier'] = '潜在思路'
+    elif max(base, top_direction) >= BROWSE_SCORE:
+        paper['push_tier'] = '可看'
+    else:
+        paper['push_tier'] = ''
     return paper
 
 
@@ -438,7 +459,7 @@ def fine_analyze_paper(arxiv_id, paper):
     if analysis:
         # 将分析结果合并到原始论文信息中
         paper.update(analysis)
-        return apply_direction_scores(paper)
+        return apply_fine_rank_scores(paper)
     else:
         # 即使分析失败，也打印日志，但返回 None
         print(f"❌ [{arxiv_id}] {paper['title']} - 分析失败")
