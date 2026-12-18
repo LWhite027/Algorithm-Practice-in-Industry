@@ -5,8 +5,13 @@ on:
   schedule:
     # 每天UTC时间3:23（北京时间11:23）执行，避开整点和高峰自动任务
     - cron: '23 3 * * *'
-  # 手动触发
+  # 手动触发；当前批次已处理过时默认跳过，勾选 force 才重跑并重推
   workflow_dispatch:
+    inputs:
+      force:
+        description: "当前批次已处理过也强制重跑并重新推送"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -47,14 +52,25 @@ jobs:
         with:
           python-version: '3.11'
 
+      # recovery 和 full 谁先跑谁处理，同一 arXiv 批次只处理、推送一次
+      - name: Check whether this batch still needs processing
+        id: recovery_check
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          FORCE_RUN: ${{ inputs.force }}
+        run: |
+          python -m paperBotV2.arxiv_daily.check_recovery_needed
+
       # 安装依赖
       - name: Install dependencies
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       # 执行脚本生成JSON数据
       - name: Run arxiv.py to generate JSON
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         env:
           # 可配置的环境变量
           FEISHU_URL: ${{ secrets.FEISHU_URL }}
@@ -66,8 +82,8 @@ jobs:
           ARXIV_FILTER_KEYWORDS: "recommendation|recommender|recommendations|advertising|CTR|click-through|ranking|user behavior|personalization|e-commerce|semantic ID|retrieval"
           # 单页抓取数量，实际抓取会按页遍历
           MAX_PAPERS: "100"
-          # arXiv 周五、周六晚不公告，回看 5 天覆盖周末积压，重复论文由历史去重剔除
-          ARXIV_LOOKBACK_HOURS: "120"
+          # 按 arXiv 公告批次取收稿窗口；前面批次没处理成功时最多往回补 3 个批次
+          ARXIV_MAX_CATCHUP_BATCHES: "3"
           # arXiv API 分页和限流保护配置
           ARXIV_PAGE_SIZE: "100"
           ARXIV_MAX_PAGES: "20"
@@ -120,6 +136,7 @@ jobs:
 
       # 生成HTML页面
       - name: Generate HTML pages
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         run: |
           cd paperBotV2/arxiv_daily
           python generate_arxiv_html.py
@@ -128,6 +145,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
 
       - name: Mark HTML generated
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         run: |
           python - <<'PY'
           from paperBotV2.arxiv_daily.status import update_today_output
@@ -139,6 +157,7 @@ jobs:
 
       # 检查是否生成了HTML文件
       - name: Check generated files
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         run: |
           echo "检查生成的HTML文件："
           ls -la paperBotV2/arxiv_daily/output/
@@ -147,6 +166,7 @@ jobs:
 
       # Commit files
       - name: Commit files
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         id: commit
         run: |
           git config --local user.email "action@github.com"
@@ -162,13 +182,14 @@ jobs:
 
       # Push changes
       - name: Push changes
-        if: steps.commit.outputs.push == 'true'
+        if: steps.recovery_check.outputs.needs_recovery == 'true' && steps.commit.outputs.push == 'true'
         uses: ad-m/github-push-action@master
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
       # 创建或更新gh-pages分支
       - name: Deploy to GitHub Pages
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         uses: peaceiris/actions-gh-pages@v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -179,9 +200,24 @@ jobs:
           full_commit_message: "docs: update arXiv papers HTML pages ${{ github.sha }}"
           force_orphan: false
 
+      - name: Send Feishu / Ruliu message
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
+        env:
+          FEISHU_URL: ${{ secrets.FEISHU_URL }}
+          RULIU_APP_KEY: ${{ secrets.RULIU_APP_KEY }}
+          RULIU_APP_SECRET: ${{ secrets.RULIU_APP_SECRET }}
+          RULIU_WEBHOOK: ${{ secrets.RULIU_WEBHOOK }}
+          RULIU_GROUP_ID: ${{ secrets.RULIU_GROUP_ID }}
+          RULIU_TO_USER: ${{ secrets.RULIU_TO_USER }}
+          DAILY_PAGE_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/arxiv_daily
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          cd paperBotV2/arxiv_daily
+          python arxiv_feishu_msg.py
+
       # 更新README或其他地方的链接，指向最新的HTML页面
       - name: Update latest paper link
-        if: always()
+        if: steps.recovery_check.outputs.needs_recovery == 'true'
         run: |
           # 获取最新的HTML文件名
           LATEST_HTML=$(ls -t paperBotV2/arxiv_daily/output/*.html 2>/dev/null | head -n 1)
@@ -196,7 +232,7 @@ jobs:
           fi
 
       - name: Commit status on failure
-        if: failure()
+        if: failure() && steps.recovery_check.outputs.needs_recovery == 'true'
         id: failure_status_commit
         run: |
           git config --local user.email "action@github.com"

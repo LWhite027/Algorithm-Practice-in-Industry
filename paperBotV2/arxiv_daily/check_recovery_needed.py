@@ -5,6 +5,8 @@ from .status import needs_recovery, today_key
 
 def main():
     need_recovery, reason = needs_recovery()
+    if not need_recovery and os.environ.get("FORCE_RUN", "").lower() == "true":
+        need_recovery, reason = True, "forced by workflow input"
     print(f"recovery date: {today_key()}")
     print(f"needs_recovery: {str(need_recovery).lower()}")
     print(f"reason: {reason}")

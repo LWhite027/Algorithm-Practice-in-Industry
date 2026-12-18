@@ -12,7 +12,8 @@ from tqdm import tqdm
 from tenacity import retry, stop_after_attempt, wait_random_exponential
 from openai import APIConnectionError, RateLimitError, APIStatusError, InternalServerError
 from .prompts import PRERANK_PROMPT, FINERANK_PROMPT
-from .status import ArxivDailyStatus
+from .arxiv_batch import batch_window, date_of, key_of, prev_batch
+from .status import ArxivDailyStatus, needs_recovery
 
 # 从环境变量获取配置，同时提供默认值
 # 支持多个飞书URL，用逗号分隔
@@ -36,7 +37,8 @@ ARXIV_KEYWORD_FILTER_CATEGORYS = [
 ARXIV_FILTER_KEYWORDS = [
     kw.strip() for kw in os.environ.get("ARXIV_FILTER_KEYWORDS", "").split('|') if kw.strip()
 ]
-ARXIV_LOOKBACK_HOURS = int(os.environ.get("ARXIV_LOOKBACK_HOURS", "36"))
+# 前面的批次没处理成功（运行失败、节假日 arXiv 没公告导致抓到 0 篇）时，最多往回补几个批次
+ARXIV_MAX_CATCHUP_BATCHES = int(os.environ.get("ARXIV_MAX_CATCHUP_BATCHES", "3"))
 ARXIV_PAGE_SIZE = int(os.environ.get("ARXIV_PAGE_SIZE", "100"))
 ARXIV_MAX_PAGES = int(os.environ.get("ARXIV_MAX_PAGES", "20"))
 ARXIV_REQUEST_INTERVAL = int(os.environ.get("ARXIV_REQUEST_INTERVAL", "60"))
@@ -61,6 +63,11 @@ ARXIV_USER_AGENT = os.environ.get(
     "Algorithm-Practice-in-Industry paperBotV2 arxiv_daily; "
     "https://github.com/Doragd/Algorithm-Practice-in-Industry",
 )
+
+
+def base_id(arxiv_id):
+    """去掉版本号：修订版 v2/v3 与 v1 视为同一篇论文。"""
+    return re.sub(r'v\d+$', '', arxiv_id)
 
 
 class ArxivFetchError(RuntimeError):
@@ -100,13 +107,13 @@ def get_category_max_pages(category):
     return CATEGORY_MAX_PAGES.get(category, ARXIV_MAX_PAGES)
 
 
-def load_today_cached_papers(category):
-    """同一天手动重跑时优先复用已有成功结果，减少重复请求 arXiv。"""
+def load_today_cached_papers(category, batch_key):
+    """同一批次重跑时优先复用已有成功结果，减少重复请求 arXiv。"""
     if not ARXIV_USE_DAILY_CACHE:
         return {}
 
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    today_file = os.path.join(current_dir, "data", f"{datetime.now().strftime('%Y%m%d')}.json")
+    today_file = os.path.join(current_dir, "data", f"{batch_key}.json")
     if not os.path.exists(today_file):
         return {}
 
@@ -123,7 +130,7 @@ def load_today_cached_papers(category):
         if category in paper.get('categories', '')
     }
     if cached:
-        print(f"📦 分类 '{category}' 复用今日缓存 {len(cached)} 篇论文，跳过 arXiv 请求。")
+        print(f"📦 分类 '{category}' 复用批次 {batch_key} 缓存 {len(cached)} 篇论文，跳过 arXiv 请求。")
     return cached
 
 
@@ -270,17 +277,16 @@ def call_deepseek_api(prompt_content: str,
         return None
 
 
-def get_daily_arxiv_papers(category='cs.CL', max_results=20):
+def get_daily_arxiv_papers(start_utc, end_utc, category='cs.CL', max_results=20):
     """
-    获取指定 arXiv 领域今天发布的论文。
+    获取指定 arXiv 领域在收稿窗口 [start_utc, end_utc) 内首次提交的论文。
 
     Args:
+        start_utc, end_utc (datetime): 批次收稿窗口，UTC。
         category (str): 你感兴趣的 arXiv 类别，例如 'cs.CL', 'cs.AI', 'stat.ML'。
         max_results (int): 希望获取的最大论文数量。
     """
     results = {}
-    end_utc = datetime.now(timezone.utc)
-    start_utc = end_utc - timedelta(hours=ARXIV_LOOKBACK_HOURS)
     start_date_str = start_utc.strftime('%Y%m%d%H%M%S')
     end_date_str = end_utc.strftime('%Y%m%d%H%M%S')
     search_query = f'cat:{category} AND submittedDate:[{start_date_str} TO {end_date_str}]'
@@ -318,6 +324,10 @@ def get_daily_arxiv_papers(category='cs.CL', max_results=20):
             break
 
         for entry in entries:
+            # published 是 v1 的提交时间；按它再过滤一遍，修订版不会落进新窗口
+            published = datetime(*entry.published_parsed[:6], tzinfo=timezone.utc)
+            if not start_utc <= published < end_utc:
+                continue
             arxiv_id, paper = parse_arxiv_entry(entry)
             results[arxiv_id] = paper
 
@@ -327,7 +337,7 @@ def get_daily_arxiv_papers(category='cs.CL', max_results=20):
         sleep_with_jitter(ARXIV_REQUEST_INTERVAL, f"分类 '{category}' 分页请求间隔")
 
     if not results:
-        print(f"📭 分类 '{category}' 在 {ARXIV_LOOKBACK_HOURS} 小时窗口内没有新论文。")
+        print(f"📭 分类 '{category}' 在收稿窗口内没有新论文。")
     else:
         print(f"✅ 分类 '{category}' 共抓取 {len(results)} 篇论文。")
 
@@ -570,10 +580,10 @@ def send_papers_to_feishu(papers, feishu_urls=None):
         except Exception as e:
             print(f"❌ 飞书推送[{idx+1}/{len(feishu_urls)}]失败: {e}")
 
-def load_seen_paper_ids():
-    """读取历史上已处理过的论文ID：全量 results.json，加上天级文件兜底。"""
+def load_seen_paper_ids(batch_key):
+    """读取历史上已处理过的论文ID（不含版本号）：全量 results.json，加上天级文件兜底。"""
     data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-    today_name = f"{datetime.now().strftime('%Y%m%d')}.json"
+    today_name = f"{batch_key}.json"
     seen = set()
     today_ids = set()
     if not os.path.isdir(data_dir):
@@ -583,31 +593,32 @@ def load_seen_paper_ids():
             continue
         try:
             with open(os.path.join(data_dir, name), 'r', encoding='utf-8') as f:
-                ids = json.load(f).keys()
+                ids = {base_id(arxiv_id) for arxiv_id in json.load(f)}
         except Exception as e:
             print(f"⚠️ 读取历史论文文件 {name} 失败: {e}")
             continue
         (today_ids if name == today_name else seen).update(ids)
-    # 同日重跑时今天的论文已写入 results.json，不能把它们当成历史排除掉
+    # 同一批次重跑时本批论文已写入 results.json，不能把它们当成历史排除掉
     seen -= today_ids
     print(f"📋 已加载历史论文ID集合，共 {len(seen)} 篇论文。")
     return seen
 
 
-def get_papers_from_all_categories(run_status=None):
-    """从所有指定分类获取论文并初始化状态标记，去除历史上已处理过的论文"""
+def get_papers_from_all_categories(batch_key, start_utc, end_utc, run_status=None):
+    """从所有指定分类获取收稿窗口内的论文并初始化状态标记，去除历史上已处理过的论文"""
     all_papers = {}
 
-    seen_paper_ids = load_seen_paper_ids()
-    
-    # 获取当前日期的所有分类论文
+    seen_paper_ids = load_seen_paper_ids(batch_key)
+
     for index, category in enumerate(TARGET_CATEGORYS):
-        category_results = load_today_cached_papers(category)
+        category_results = load_today_cached_papers(category, batch_key)
         pages_fetched = 0
         if not category_results:
             for attempt in range(1, ARXIV_CATEGORY_RETRY_ATTEMPTS + 1):
                 try:
                     category_results, pages_fetched = get_daily_arxiv_papers(
+                        start_utc,
+                        end_utc,
                         category=category,
                         max_results=MAX_PAPERS,
                     )
@@ -637,7 +648,7 @@ def get_papers_from_all_categories(run_status=None):
         
         # 添加到all_papers并初始化状态标记，跳过历史上已处理过的论文
         for arxiv_id, paper in category_results.items():
-            if arxiv_id not in seen_paper_ids:
+            if base_id(arxiv_id) not in seen_paper_ids:
                 paper['is_filtered'] = False  # 默认为未过滤
                 paper['is_fine_ranked'] = False  # 默认为未精排
                 all_papers[arxiv_id] = paper
@@ -702,7 +713,7 @@ def perform_fine_ranking(filtered_papers, all_papers, run_status=None):
     return final_papers
 
 
-def save_results_to_json(all_papers):
+def save_results_to_json(all_papers, batch_key):
     """保存所有结果到指定路径的JSON文件，包括天级文件和全量文件"""
     # 如果没有新论文，直接返回
     if not all_papers:
@@ -718,7 +729,7 @@ def save_results_to_json(all_papers):
         os.makedirs(save_dir)
     
     # 1. 保存当天的结果到日期格式的文件
-    daily_file = os.path.join(save_dir, f"{datetime.now().strftime('%Y%m%d')}.json")
+    daily_file = os.path.join(save_dir, f"{batch_key}.json")
     with open(daily_file, 'w', encoding='utf-8') as f:
         json.dump(all_papers, f, ensure_ascii=False, indent=2)
     
@@ -752,16 +763,34 @@ def save_results_to_json(all_papers):
     return True
 
 
+def resolve_fetch_window(batch_key):
+    """本批次的收稿窗口；前面紧邻的批次若没处理成功，把它们的窗口也并进来。"""
+    batches = [date_of(batch_key)]
+    while len(batches) < ARXIV_MAX_CATCHUP_BATCHES:
+        previous = prev_batch(batches[-1])
+        if not needs_recovery(key_of(previous))[0]:
+            break
+        batches.append(previous)
+    start_utc = batch_window(batches[-1])[0]
+    end_utc = batch_window(batches[0])[1]
+    keys = [key_of(d) for d in reversed(batches)]
+    print(f"🗓️ 批次 {batch_key}，收稿窗口 {start_utc.isoformat()} -> {end_utc.isoformat()}（覆盖批次 {', '.join(keys)}）")
+    return keys, start_utc, end_utc
+
+
 def process_papers():
     """处理并保存论文的主函数 - 协调各个子函数的执行"""
     run_status = ArxivDailyStatus()
+    batch_key = run_status.data["date"]
     try:
         if not DEEPSEEK_API_KEY:
             raise RuntimeError("DEEPSEEK_API_KEY 未设置，请在仓库 Settings → Secrets → Actions 中配置")
 
         # 1. 获取论文
         run_status.update_stage("fetch")
-        all_papers = get_papers_from_all_categories(run_status=run_status)
+        batch_keys, start_utc, end_utc = resolve_fetch_window(batch_key)
+        run_status.record_window(batch_keys, start_utc, end_utc)
+        all_papers = get_papers_from_all_categories(batch_key, start_utc, end_utc, run_status=run_status)
 
         # 2. 粗排
         run_status.update_stage("rough_rank")
@@ -773,7 +802,7 @@ def process_papers():
 
         # 4. 保存结果
         run_status.update_stage("save_json")
-        daily_json_written = save_results_to_json(all_papers)
+        daily_json_written = save_results_to_json(all_papers, batch_key)
         run_status.mark_daily_json_written(daily_json_written)
         run_status.mark_success()
 

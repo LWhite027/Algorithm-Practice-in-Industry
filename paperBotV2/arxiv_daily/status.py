@@ -3,6 +3,8 @@ import json
 import os
 from datetime import datetime, timezone
 
+from .arxiv_batch import current_batch_key
+
 
 STATUS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "status")
 RUNS_CSV = os.path.join(STATUS_DIR, "arxiv_daily_runs.csv")
@@ -41,7 +43,8 @@ def utc_now_iso():
 
 
 def today_key():
-    return datetime.now().strftime("%Y%m%d")
+    """状态、数据文件都以 arXiv 公告批次命名，同一批次不论哪个工作流、跑几次都对应同一个文件。"""
+    return current_batch_key()
 
 
 def _duration_seconds(started_at, ended_at):
@@ -67,9 +70,9 @@ def _category_csv_key(category):
 
 
 class ArxivDailyStatus:
-    def __init__(self, workflow="arxiv_daily_full", trigger=None):
+    def __init__(self, workflow="arxiv_daily_full", trigger=None, date_key=None):
         self.data = {
-            "date": today_key(),
+            "date": date_key or today_key(),
             "status": "running",
             "stage": "started",
             "workflow": os.environ.get("GITHUB_WORKFLOW", workflow),
@@ -100,6 +103,14 @@ class ArxivDailyStatus:
             },
             "error": "",
         }
+
+    def record_window(self, batches, start, end):
+        self.data["window"] = {
+            "batches": list(batches),
+            "start": start.replace(microsecond=0).isoformat(),
+            "end": end.replace(microsecond=0).isoformat(),
+        }
+        self.write()
 
     def update_stage(self, stage):
         self.data["stage"] = stage

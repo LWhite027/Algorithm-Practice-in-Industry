@@ -1,4 +1,4 @@
-# 晚间恢复工作流：检查中午 arxiv_daily_full 状态，失败或缺失时补跑
+# 恢复工作流：当前 arXiv 批次还没被 arxiv_daily_full 处理成功时补跑
 name: arxiv_daily_recovery
 on:
   schedule:
@@ -66,7 +66,7 @@ jobs:
           ARXIV_KEYWORD_FILTER_CATEGORYS: "cs.LG"
           ARXIV_FILTER_KEYWORDS: "recommendation|recommender|recommendations|advertising|CTR|click-through|ranking|user behavior|personalization|e-commerce|semantic ID|retrieval"
           MAX_PAPERS: "100"
-          ARXIV_LOOKBACK_HOURS: "120"
+          ARXIV_MAX_CATCHUP_BATCHES: "3"
           ARXIV_PAGE_SIZE: "100"
           ARXIV_MAX_PAGES: "20"
           ARXIV_CATEGORY_MAX_PAGES: "cs.IR:8,cs.CL:10,cs.LG:6,cs.CV:10"

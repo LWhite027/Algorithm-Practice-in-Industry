@@ -5,6 +5,11 @@ import hashlib
 import requests
 from datetime import datetime
 
+try:
+    from .arxiv_batch import current_batch_key
+except ImportError:
+    from arxiv_batch import current_batch_key
+
 # 从环境变量获取配置，同时提供默认值
 # 支持多个飞书URL，使用逗号分隔
 FEISHU_URLS = os.environ.get("FEISHU_URL", "").split(',')
@@ -78,9 +83,13 @@ def load_paper_data(file_path):
         return []
 
 
+def batch_date_text():
+    return datetime.strptime(current_batch_key(), '%Y%m%d').strftime('%Y-%m-%d')
+
+
 def build_card(papers):
     """构造内联卡片；原作者的卡片模板 AAqxH62u1uNko 归属其飞书应用，其他机器人无法使用。"""
-    date = datetime.now().strftime('%Y-%m-%d')
+    date = batch_date_text()
     elements = []
     for idx, paper in enumerate(papers, 1):
         score = paper.get('rerank_relevance_score')
@@ -279,7 +288,7 @@ def format_detailed(idx, paper):
 
 def build_ruliu_messages(papers, date=None):
     """必读、潜在思路详细展示，每 RULIU_PAPERS_PER_MSG 篇一条；可看只列标题放最后一条。"""
-    date = date or datetime.now().strftime('%Y-%m-%d')
+    date = date or batch_date_text()
     groups = {tier: [p for p in papers if paper_tier(p) == tier] for tier in TIER_ORDER}
     header = (f"**arXiv 每日论文 · {date}**　必读 {len(groups['必读'])} · "
               f"潜在思路 {len(groups['潜在思路'])} · 可看 {len(groups['可看'])}")
@@ -354,21 +363,12 @@ def main():
         print("无法获取最新的JSON文件，程序退出")
         return
     
-    # 从文件名中提取日期并检查是否为今天
+    # 只推当前 arXiv 批次的数据，旧批次不再推送
+    batch_key = current_batch_key()
     latest_file_name = os.path.basename(latest_json_file)
-    if latest_file_name.endswith('.json'):
-        file_date_str = latest_file_name[:-5]  # 去掉.json后缀
-        try:
-            # 解析文件名中的日期
-            file_date = datetime.strptime(file_date_str, '%Y%m%d')
-            # 获取今天的日期（不含时间）
-            today = datetime.now().date()
-            # 检查文件日期是否为今天
-            if file_date.date() != today:
-                print(f"⚠️ 最新文件的日期 {file_date.date()} 不是今天 {today}，避免重复发送，程序退出")
-                return
-        except ValueError:
-            print(f"⚠️ 无法从文件名 {latest_file_name} 中解析日期，继续处理")
+    if latest_file_name != f"{batch_key}.json":
+        print(f"⚠️ 最新数据文件 {latest_file_name} 不是当前批次 {batch_key}，避免推送旧批次，程序退出")
+        return
     
     # 加载论文数据
     papers = load_paper_data(latest_json_file)
