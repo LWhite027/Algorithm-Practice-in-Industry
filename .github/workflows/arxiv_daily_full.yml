@@ -15,9 +15,10 @@ on:
         type: boolean
         default: false
 
+# full 和 recovery 共用一个组并排队执行：后到的运行等前一个提交完状态再检出，看到批次已处理就跳过
 concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: true
+  group: arxiv_daily
+  cancel-in-progress: false
 
 env:
   PYTHON_VERSION: "3.11"
