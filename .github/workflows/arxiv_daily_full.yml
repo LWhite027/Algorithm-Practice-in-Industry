@@ -3,8 +3,10 @@ name: arxiv_daily_full
 on:
   # 定时触发
   schedule:
-    # 每天UTC时间3:23（北京时间11:23）执行，避开整点和高峰自动任务
-    - cron: '23 3 * * *'
+    # GitHub 定时任务常被推迟甚至整段丢失，多排几个时段；同一批次处理过后其余运行会直接跳过
+    - cron: '17 3 * * *'
+    - cron: '17 9 * * *'
+    - cron: '17 15 * * *'
   # 手动触发；当前批次已处理过时默认跳过，勾选 force 才重跑并重推
   workflow_dispatch:
     inputs:

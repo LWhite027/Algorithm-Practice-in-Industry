@@ -2,8 +2,8 @@
 name: arxiv_daily_recovery
 on:
   schedule:
-    # 每天UTC时间10:05（北京时间18:05）检查中午任务状态
-    - cron: '5 10 * * *'
+    - cron: '41 6 * * *'
+    - cron: '41 21 * * *'
   workflow_dispatch:
 
 concurrency:
