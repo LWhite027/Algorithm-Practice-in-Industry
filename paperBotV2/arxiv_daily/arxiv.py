@@ -410,7 +410,7 @@ def rough_rank_papers(results, filter_threshold=2, max_workers=10):
     return filtered_papers, analyzed_papers
 
 
-DIRECTIONS = ["GRAB", "CTR/CVR", "Scaling", "语义化", "多模态", "跨域"]
+DIRECTIONS = ["GRAB", "CTR/CVR", "Scaling", "语义化", "多模态", "跨域", "Agentic Rec"]
 # 方向分达到该值才在消息里显示
 DIRECTION_SHOW_SCORE = int(os.environ.get("DIRECTION_SHOW_SCORE", "5"))
 # 分档规则：必读 = 方向分最高 ≥ MUST_READ_DIRECTION 且可迁移性 ≥ MUST_READ_TRANSFER；

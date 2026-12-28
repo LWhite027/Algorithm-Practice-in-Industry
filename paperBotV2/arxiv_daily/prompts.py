@@ -33,13 +33,13 @@ Missing a paper that could help our ads CTR/CVR ranking model costs far more tha
 
 # Relevance Lenses (a paper is relevant if it plausibly hits ANY lens)
 - **A. Direct:** CTR/CVR prediction, ads or recommendation ranking models, generative recommenders (GRAB / HSTU style).
-- **B. Active directions:** sequence scaling (long behavior sequences, scaling laws, token compression/caching, efficient long-sequence attention); semantic representations (semantic IDs, content embeddings, item tokenization); multimodal item understanding; cross-domain / multi-scenario behavior modeling.
+- **B. Active directions:** sequence scaling (long behavior sequences, scaling laws, token compression/caching, efficient long-sequence attention); semantic representations (semantic IDs, content embeddings, item tokenization); multimodal item understanding; cross-domain / multi-scenario behavior modeling; agentic recommendation (LLM-based planning, multi-step tool use, or autonomous agents in recommendation/search/ads pipelines).
 - **C. Transferable mechanisms:** attention, MoE, normalization, optimizers, distillation, calibration, embedding / tokenization, large-scale training or serving — if they could plausibly be applied to a sequential ranking model.
 - **D. Broader focus:**
 """ + ORIGINAL_FOCUS + """
 
 # Clearly Unrelated (score 1-3)
-Pure image/video/3D generation, speech, robotics, medical/biology/chemistry/physics, privacy/fairness/federated learning/security, theorem proving, and LLM agents/benchmarks/hallucination studies with no ranking angle.
+Pure image/video/3D generation, speech, robotics, medical/biology/chemistry/physics, privacy/fairness/federated learning/security, theorem proving. LLM agents, hallucination, and benchmarks studies are unrelated ONLY when they have no ranking/recommendation/ads angle.
 
 # Scoring Guide (title only)
 - 8-10: clearly lens A.
@@ -82,6 +82,7 @@ You are a highly experienced Research Engineer specializing in Large Language Mo
 - **语义化**: semantic IDs, LLM content embeddings, item tokenization/quantization, fusing ID and semantic signals.
 - **多模态**: image/video/text content understanding used in recommendation or ads, MLLM-based item/user representations.
 - **跨域**: cross-domain / multi-scenario modeling, transferring user behaviors across domains (e.g. organic recommendation or search behaviors to ads).
+- **Agentic Rec**: LLM-based planning, tool-use agents, or autonomous pipelines applied to recommendation, search, or ads (retrieval, ranking, or query rewriting via multi-step reasoning).
 
 # Task
 Based on the paper's **Title** and **Abstract**:
@@ -107,7 +108,7 @@ Provide your analysis strictly in the following JSON format.
   "rerank_relevance_score": <integer>,
   "rerank_reasoning": "...",
   "summary": "...",
-  "direction_scores": {{"GRAB": <integer>, "CTR/CVR": <integer>, "Scaling": <integer>, "语义化": <integer>, "多模态": <integer>, "跨域": <integer>}},
+  "direction_scores": {{"GRAB": <integer>, "CTR/CVR": <integer>, "Scaling": <integer>, "语义化": <integer>, "多模态": <integer>, "跨域": <integer>, "Agentic Rec": <integer>}},
   "transferability": <integer>,
   "potential_score": <integer>,
   "evidence_setting": "...",
