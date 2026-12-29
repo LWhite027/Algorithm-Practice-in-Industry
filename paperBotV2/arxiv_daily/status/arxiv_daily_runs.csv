@@ -251,3 +251,4 @@ date,run_id,run_attempt,workflow,trigger,status,stage,started_at,ended_at,durati
 20261228,52288244401,1,arxiv_daily_full,schedule,success,completed,2026-12-28T11:47:00+00:00,2026-12-28T11:55:46+00:00,526,0,0,0,0,0,0,0,0,0,0,0,0,false,true,
 20261228,52345183967,1,arxiv_daily_recovery,schedule,success,completed,2026-12-28T17:15:21+00:00,2026-12-28T17:22:58+00:00,457,0,0,0,0,0,0,0,0,0,0,0,0,false,true,
 20261228,52375000971,1,arxiv_daily_full,schedule,success,completed,2026-12-28T20:05:41+00:00,2026-12-28T20:15:22+00:00,581,0,0,0,0,0,0,0,0,0,0,0,0,false,true,
+20261228,52414979787,1,arxiv_daily_full,schedule,success,completed,2026-12-29T00:14:16+00:00,2026-12-29T00:23:55+00:00,579,0,0,0,0,0,0,0,0,0,0,0,0,false,true,
